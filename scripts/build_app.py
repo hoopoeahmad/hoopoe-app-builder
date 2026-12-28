@@ -91,12 +91,40 @@ def run(cmd: list[str], env: dict | None = None) -> None:
         raise RuntimeError(f"command failed ({proc.returncode}): {cmd[0]}")
 
 
+def normalize_pkcs12(path: Path, password_env: str) -> Path:
+    """Re-export a PKCS#12 via openssl to drop nonstandard trailing data
+    some Android keystore exports contain (strict parsers reject it).
+    Same key/cert/password; only the container encoding is normalized."""
+    pem = path.with_suffix(".pem")
+    out = path.with_name(path.stem + "-normalized.p12")
+    env = dict(os.environ)
+    try:
+        subprocess.run(
+            ["openssl", "pkcs12", "-in", str(path),
+             "-passin", f"env:{password_env}", "-nodes", "-out", str(pem)],
+            check=True, capture_output=True, text=True, env=env)
+        subprocess.run(
+            ["openssl", "pkcs12", "-export", "-inkey", str(pem),
+             "-in", str(pem), "-name", "hoopoe",
+             "-passout", f"env:{password_env}", "-out", str(out)],
+            check=True, capture_output=True, text=True, env=env)
+        print("keystore normalized via openssl re-export")
+        return out
+    except Exception as exc:  # keep original if openssl unavailable/fails
+        print(f"WARN: keystore normalize failed ({exc}); using original")
+        return path
+    finally:
+        shred(pem)
+
+
 def build_reseam(entry: dict, stock: Path, work: Path, secret_dir: Path) -> Path:
     bundle = download(entry["bundle_url"], work / "patches.reseam")
     cli_version = entry.get("cli_version") or "1.7.1"
     cli = download(RESEAM_CLI_URL.format(version=cli_version), work / "reseam")
     cli.chmod(0o755)
-    keystore = decode_secret("RESEAM_KEYSTORE_BASE64", secret_dir / "reseam.p12")
+    keystore = normalize_pkcs12(
+        decode_secret("RESEAM_KEYSTORE_BASE64", secret_dir / "reseam.p12"),
+        "RESEAM_KEYSTORE_PASSWORD")
     out = work / asset_name(entry["app_id"], entry["channel"], entry["app_version"],
                             entry["patch_version"], ".apks")
     env = dict(os.environ)
