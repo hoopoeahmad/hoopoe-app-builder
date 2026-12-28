@@ -54,21 +54,7 @@ def decode_secret(env_name: str, dest: Path) -> Path:
         raise RuntimeError(
             f"missing secret {env_name}. Add it in GitHub repo "
             "Settings > Secrets and variables > Actions (see SETUP.md).")
-    data = base64.b64decode(raw)
-    # Some Android keystore exports append trailing bytes after the PKCS#12
-    # DER SEQUENCE; strict parsers (reseam CLI) reject that. Truncate to the
-    # DER-declared length.
-    if len(data) > 4 and data[0] == 0x30:
-        lb = data[1]
-        if lb & 0x80:
-            n = lb & 0x7F
-            total = 2 + n + int.from_bytes(data[2:2 + n], "big")
-        else:
-            total = 2 + lb
-        if 0 < total < len(data):
-            print(f"note: trimmed {len(data) - total} trailing keystore bytes")
-            data = data[:total]
-    dest.write_bytes(data)
+    dest.write_bytes(base64.b64decode(raw))
     dest.chmod(0o600)
     return dest
 
@@ -99,10 +85,16 @@ def normalize_pkcs12(path: Path, password_env: str) -> Path:
     out = path.with_name(path.stem + "-normalized.p12")
     env = dict(os.environ)
     try:
-        subprocess.run(
-            ["openssl", "pkcs12", "-in", str(path),
-             "-passin", f"env:{password_env}", "-nodes", "-out", str(pem)],
-            check=True, capture_output=True, text=True, env=env)
+        try:
+            subprocess.run(
+                ["openssl", "pkcs12", "-legacy", "-in", str(path),
+                 "-passin", f"env:{password_env}", "-nodes", "-out", str(pem)],
+                check=True, capture_output=True, text=True, env=env)
+        except subprocess.CalledProcessError:
+            subprocess.run(
+                ["openssl", "pkcs12", "-in", str(path),
+                 "-passin", f"env:{password_env}", "-nodes", "-out", str(pem)],
+                check=True, capture_output=True, text=True, env=env)
         subprocess.run(
             ["openssl", "pkcs12", "-export", "-inkey", str(pem),
              "-in", str(pem), "-name", "hoopoe",
@@ -110,6 +102,10 @@ def normalize_pkcs12(path: Path, password_env: str) -> Path:
             check=True, capture_output=True, text=True, env=env)
         print("keystore normalized via openssl re-export")
         return out
+    except subprocess.CalledProcessError as exc:
+        print("WARN: keystore normalize failed: "
+              f"{(exc.stderr or exc.stdout or '')[-400:]}; using original")
+        return path
     except Exception as exc:  # keep original if openssl unavailable/fails
         print(f"WARN: keystore normalize failed ({exc}); using original")
         return path
