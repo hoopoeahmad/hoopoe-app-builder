@@ -46,7 +46,7 @@ def _axml_strings(data: bytes) -> list[str]:
     strings: list[str] = []
     if len(data) < 8 or struct.unpack_from("<H", data, 0)[0] != 0x0003:
         return strings
-    offset = struct.unpack_from("<I", data, 4)[0]  # header size of file chunk
+    offset = struct.unpack_from("<H", data, 2)[0]  # AXML header size (8)
     while offset + 8 <= len(data):
         chunk_type, header_size, chunk_size = struct.unpack_from("<HHI", data, offset)
         if chunk_size < 8:
@@ -107,6 +107,13 @@ def manifest_info(apk_bytes: bytes, expected_package: str | None = None) -> tupl
             if re.match(r"^\d+(\.\d+)+", cand):
                 version = cand
                 break
+    if version is None:
+        # Attribute values live elsewhere in the pool; a lone multi-dot
+        # version-looking string is the versionName in practice.
+        cands = [x for x in strings
+                 if re.fullmatch(r"\d+(\.\d+){2,}([-+].*)?", x)]
+        if len(cands) == 1:
+            version = cands[0]
     return package, version
 
 
