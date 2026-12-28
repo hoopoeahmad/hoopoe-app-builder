@@ -81,6 +81,40 @@ def normalize_pkcs12(path: Path, password_env: str) -> Path:
     """Re-export a PKCS#12 via openssl to drop nonstandard trailing data
     some Android keystore exports contain (strict parsers reject it).
     Same key/cert/password; only the container encoding is normalized."""
+    # Reseam CLI's PKCS#12 parser rejects the optional macData element
+    # ("trailing data ... 65 bytes remaining"). Strip it: rebuild the outer
+    # SEQUENCE with only version + authSafe.
+    try:
+        data = path.read_bytes()
+        def _len(d, i):
+            lb = d[i]; i += 1
+            if lb & 0x80:
+                n = lb & 0x7F
+                return int.from_bytes(d[i:i+n], "big"), i + n
+            return lb, i
+        if data[0] == 0x30:
+            outer_len, pos = _len(data, 1)
+            elems = []
+            while pos < len(data):
+                start = pos
+                pos += 1
+                elen, pos = _len(data, pos)
+                pos += elen
+                elems.append(data[start:pos])
+            if len(elems) == 3:
+                body = elems[0] + elems[1]
+                if len(body) < 128:
+                    hdr = bytes([0x30, len(body)])
+                elif len(body) < 256:
+                    hdr = bytes([0x30, 0x81, len(body)])
+                else:
+                    hdr = bytes([0x30, 0x82]) + len(body).to_bytes(2, "big")
+                stripped = path.with_name(path.stem + "-nomac.p12")
+                stripped.write_bytes(hdr + body)
+                print("keystore macData stripped for reseam CLI")
+                return stripped
+    except Exception as exc:
+        print(f"WARN: macData strip failed ({exc})")
     pem = path.with_suffix(".pem")
     out = path.with_name(path.stem + "-normalized.p12")
     env = dict(os.environ)
