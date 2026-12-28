@@ -84,37 +84,75 @@ def _axml_strings(data: bytes) -> list[str]:
     return strings
 
 
+def _manifest_attrs(data: bytes) -> dict:
+    """Parse binary AndroidManifest.xml properly: string pool + the
+    <manifest> element's attributes (package, versionName, ...)."""
+    strings: list[str] = []
+    offset = struct.unpack_from("<H", data, 2)[0] if len(data) >= 8 else 8
+    while offset + 8 <= len(data):
+        ctype, hsize, csize = struct.unpack_from("<HHI", data, offset)
+        if csize < 8:
+            break
+        if ctype == 0x0001:  # string pool
+            count, _styles, flags, sstart = struct.unpack_from(
+                "<IIII", data, offset + 8)
+            utf8 = bool(flags & 0x100)
+            offs = [struct.unpack_from("<I", data, offset + hsize + 4 * i)[0]
+                    for i in range(count)]
+            base = offset + sstart
+            for off in offs:
+                pos = base + off
+                try:
+                    if utf8:
+                        for _ in range(2):
+                            pos += 2 if data[pos] & 0x80 else 1
+                        end = data.index(b"\x00", pos)
+                        strings.append(data[pos:end].decode("utf-8", "replace"))
+                    else:
+                        ln = struct.unpack_from("<H", data, pos)[0]
+                        pos += 2
+                        if ln & 0x8000:
+                            ln = ((ln & 0x7FFF) << 16) | struct.unpack_from(
+                                "<H", data, pos)[0]
+                            pos += 2
+                        strings.append(
+                            data[pos:pos + ln * 2].decode("utf-16-le", "replace"))
+                except Exception:  # noqa: BLE001
+                    strings.append("")
+        elif ctype == 0x0102:  # start element
+            _ns, name, astart, asize, acount = struct.unpack_from(
+                "<IIHHH", data, offset + 16)
+            if name < len(strings) and strings[name] == "manifest":
+                attrs = {}
+                for i in range(acount):
+                    aoff = offset + 16 + astart + i * asize
+                    _ans, aname, raw = struct.unpack_from("<III", data, aoff)
+                    _tsize, _res0, dtype, dval = struct.unpack_from(
+                        "<HBBI", data, aoff + 12)
+                    key = strings[aname] if aname < len(strings) else str(aname)
+                    if raw != 0xFFFFFFFF and raw < len(strings):
+                        attrs[key] = strings[raw]
+                    elif dtype == 0x03 and dval < len(strings):
+                        attrs[key] = strings[dval]
+                    else:
+                        attrs[key] = dval
+                return attrs
+        offset += csize
+    return {}
+
+
 def manifest_info(apk_bytes: bytes, expected_package: str | None = None) -> tuple[str | None, str | None]:
-    """(package, versionName) from an APK's binary manifest, best effort."""
+    """(package, versionName) from an APK's binary manifest, exact parse."""
     try:
         with zipfile.ZipFile(io.BytesIO(apk_bytes)) as zf:
             manifest = zf.read("AndroidManifest.xml")
     except Exception:  # noqa: BLE001
         return None, None
-    strings = _axml_strings(manifest)
-    if expected_package and expected_package in strings:
-        package = expected_package
-    else:
-        package = next((s for s in strings
-                        if re.fullmatch(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", s)), None)
-    # versionName value sits in the pool near the 'versionName' attribute name;
-    # fall back to any version-looking string. Exact match is enforced by the
-    # caller only when we found a value via the attribute-adjacent heuristic.
-    version = None
-    if "versionName" in strings:
-        idx = strings.index("versionName")
-        for cand in strings[idx + 1:idx + 6]:
-            if re.match(r"^\d+(\.\d+)+", cand):
-                version = cand
-                break
-    if version is None:
-        # Attribute values live elsewhere in the pool; a lone multi-dot
-        # version-looking string is the versionName in practice.
-        cands = [x for x in strings
-                 if re.fullmatch(r"\d+(\.\d+){2,}([-+].*)?", x)]
-        if len(cands) == 1:
-            version = cands[0]
-    return package, version
+    attrs = _manifest_attrs(manifest)
+    package = attrs.get("package")
+    version = attrs.get("versionName")
+    return (package if isinstance(package, str) else None,
+            version if isinstance(version, str) else None)
 
 
 def validate_stock(path: Path, package: str, app_version: str) -> dict:
