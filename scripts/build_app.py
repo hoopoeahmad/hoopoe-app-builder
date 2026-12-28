@@ -257,11 +257,13 @@ def main() -> int:
     result = {
         **{k: entry[k] for k in ("app_id", "app_name", "package", "channel",
                                  "engine", "patch_version", "app_version",
-                                 "changelog", "notes", "applied_patches")},
+                                 "changelog", "notes", "applied_patches", "patch_date")},
         "tag": release_tag(entry["app_id"], entry["channel"],
                            entry["app_version"], entry["patch_version"]),
         "asset_path": str(out), "asset_name": out.name,
         "size_bytes": out.stat().st_size, "sha256": sha,
+        "built_at": __import__("datetime").datetime.now(
+            __import__("datetime").timezone.utc).isoformat(),
     }
     (work / "build-result.json").write_text(json.dumps(result, indent=2))
     print(json.dumps({k: result[k] for k in

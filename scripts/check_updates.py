@@ -81,6 +81,7 @@ def reseam_entries(source_id: str, source: dict, apps: list[dict]) -> list[dict]
                 "cli_version": source.get("cli_version"),
                 "changelog": (rel.get("description") or "")[:6000],
                 "applied_patches": applied,
+                "patch_date": rel.get("created_at") or "",
                 "notes": app.get("notes", ""),
             })
     return entries
@@ -140,6 +141,7 @@ def gboard_entries(source_id: str, source: dict, apps: list[dict]) -> list[dict]
                 "trust_key": None, "cli_version": None,
                 "changelog": (chosen.get("body") or "")[:6000],
                 "applied_patches": applied,
+                "patch_date": chosen.get("published_at") or "",
                 "notes": app.get("notes", ""),
             })
     return entries

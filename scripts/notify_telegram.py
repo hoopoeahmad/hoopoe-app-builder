@@ -11,6 +11,7 @@ import html
 import json
 import os
 import re
+from datetime import datetime, timedelta, timezone
 import sys
 import urllib.error
 import urllib.parse
@@ -91,6 +92,20 @@ def _clean_changelog(raw: str, app_id: str, app_name: str) -> str:
     return "\n".join(out)
 
 
+
+def _fmt_date(iso: str, with_time: bool = False) -> str:
+    """ISO timestamp -> '29 Dec 2026' or '29 Dec 2026 · 12:52 AM IST'."""
+    try:
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    ist = dt.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    if with_time:
+        return ist.strftime("%d %b %Y · %I:%M %p IST").lstrip("0")
+    return ist.strftime("%d %b %Y").lstrip("0")
+
 def _expandable(title: str, body: str) -> str:
     return f"<b>{title}</b>\n<blockquote expandable>{body}</blockquote>"
 
@@ -110,6 +125,13 @@ def format_message(result: dict, download_url: str) -> str:
         f" · {_esc(engine)}\n"
         f"📦 Size              {size_mb:.1f} MB · arm64-v8a\n"
     )
+    patch_date = _fmt_date(result.get("patch_date") or "")
+    if patch_date:
+        head = head.replace(f" · {_esc(engine)}\n",
+                            f" · {_esc(engine)} · {patch_date}\n")
+    built = _fmt_date(result.get("built_at") or "", with_time=True)
+    if built:
+        head += f"🕐 Built             {built}\n"
     if result.get("notes"):
         head += f"\nℹ️ <i>{_esc(result['notes'])}</i>\n"
     tail = (
