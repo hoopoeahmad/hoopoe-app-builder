@@ -1,0 +1,11 @@
+work/
+__pycache__/
+*.p12
+*.keystore
+*.pk8
+*.der
+*.apk
+*.apks
+*.apkm
+*.xapk
+.env
