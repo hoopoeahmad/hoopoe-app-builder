@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-USER_AGENT = "personal-app-builder/1.0 (+https://github.com/hoopoeahmad/personal-app-builder)"
+USER_AGENT = "hoopoe-app-builder/1.0 (+https://github.com/hoopoeahmad/hoopoe-app-builder)"
 STABLE_TAG_RE = re.compile(r"^v?\d+\.\d+\.\d+$")
 DEV_TAG_RE = re.compile(r"^v?\d+\.\d+\.\d+-dev\.\d+$")
 

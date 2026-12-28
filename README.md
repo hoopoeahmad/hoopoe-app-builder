@@ -1,4 +1,4 @@
-# Personal App Builder
+# Hoopoe App Builder
 
 > **⚠️ Personal use only.**
 > This repository builds patched apps for my own phone only.

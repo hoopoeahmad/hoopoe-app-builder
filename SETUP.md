@@ -8,8 +8,8 @@ bot token in any chat** — they only go into GitHub's secret boxes below.
 
 1. Open Telegram and search for **@BotFather** (the official one, blue tick).
 2. Send `/newbot`.
-3. Give it a name, e.g. `My App Updates`.
-4. Give it a username ending in `bot`, e.g. `mad_app_updates_bot`.
+3. Give it a name, e.g. `Hoopoe App Builder`.
+4. Give it a username ending in `bot`, e.g. `hoopoe_app_builder_bot`.
 5. BotFather replies with a **token** like `123456:ABC-DEF...`. Copy it and
    keep it somewhere private for step 3. Do not share it with anyone.
 6. Open your new bot and press **Start** (send it any message). This is
@@ -38,7 +38,7 @@ help converting — do not upload the key file to random websites.
 
 ## 3. Add the secrets on GitHub (phone browser)
 
-1. Open `github.com/hoopoeahmad/personal-app-builder` in your phone browser
+1. Open `github.com/hoopoeahmad/hoopoe-app-builder` in your phone browser
    and sign in.
 2. Tap **Settings** (you may need to scroll the tab bar sideways).
 3. Tap **Secrets and variables → Actions**.
