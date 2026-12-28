@@ -136,7 +136,7 @@ def validate_stock(path: Path, package: str, app_version: str) -> dict:
                     continue
             if base is None:
                 raise FetchError(f"{path.name}: no inner APK with classes*.dex")
-            has_arm64_split = any("arm64" in n for n in inner_apks)
+            has_arm64_split = any("arm64-v8a" in n or "arm64_v8a" in n for n in inner_apks)
             kind = "bundle"
         else:
             base, has_arm64_split, kind = data, False, "single"
@@ -150,12 +150,17 @@ def validate_stock(path: Path, package: str, app_version: str) -> dict:
     if has_any_libs and not (has_arm64_split or has_arm64_libs):
         raise FetchError(f"{path.name}: native libs present but no arm64-v8a")
     found_package, found_version = manifest_info(base)
-    if found_package and found_package != package:
-        raise FetchError(f"{path.name}: package {found_package} != {package}")
+    if found_package != package:
+        raise FetchError(f"{path.name}: package {found_package!r} != {package}")
     want = clean_app_version(app_version)
-    if want != "latest" and found_version and not (
-            found_version == want or found_version.startswith(want)):
-        raise FetchError(f"{path.name}: version {found_version} != {want}")
+    if want != "latest":
+        if not found_version:
+            raise FetchError(f"{path.name}: could not read versionName; "
+                             f"refusing unverified stock (want {want})")
+        if not (found_version == want
+                or clean_app_version(found_version) == want
+                or found_version.startswith(want + "-")):
+            raise FetchError(f"{path.name}: version {found_version} != {want}")
     return {"kind": kind, "package": found_package or package,
             "version": found_version or want,
             "arm64": bool(has_arm64_split or has_arm64_libs or not has_any_libs)}

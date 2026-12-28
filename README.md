@@ -72,3 +72,12 @@ Builds here are for my personal use on my own device. I accept the risk of
 using them; nobody else is invited to. Patch sources belong to their
 authors — credit and thanks to the Reseam team, the Morphe team, and the
 community patch authors (jasonwu, madkarma, cossale).
+
+
+## Risk acceptance (owner, 2026-12-29)
+
+This repository and its releases are **public by the owner's explicit
+choice**, to keep GitHub Actions minutes unlimited and direct download
+links working. The owner understands public patched APKs are distribution,
+that a "personal use only" notice is not legal protection, and accepts
+the takedown/account risk. Do not share or advertise this repository.

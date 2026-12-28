@@ -171,7 +171,7 @@ def format_message(result: dict, download_url: str) -> str:
         patch_lines = patch_lines[:max(0, len(patch_lines) - 10)]
         shown = patch_lines + [f"• …and {len(patches) - len(patch_lines)} more"]
         msg = build(shown, "")
-    return msg[:MAX_LEN]
+    return (head + tail) if len(head + tail) <= MAX_LEN else head[:MAX_LEN]
 
 
 def format_failure(app_name: str, channel: str, run_url: str = "") -> str:
@@ -220,11 +220,14 @@ def main() -> int:
     ap.add_argument("--run-url", default=os.environ.get("RUN_URL", ""))
     args = ap.parse_args()
     if args.failure_app:
-        send(format_failure(args.failure_app, args.failure_channel, args.run_url))
+        ok = send(format_failure(args.failure_app, args.failure_channel,
+                                 args.run_url))
     else:
         result = json.loads(Path(args.result).read_text(encoding="utf-8"))
-        send(format_message(result, args.download_url))
-    return 0  # always: notification problems never fail a build
+        ok = send(format_message(result, args.download_url))
+    # A missed notification must be visible: fail the step (the build
+    # itself already published; this only marks the notify step red).
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

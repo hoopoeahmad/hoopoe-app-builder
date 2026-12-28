@@ -28,6 +28,41 @@ from common import (  # noqa: E402
 from fetch_stock import fetch_stock  # noqa: E402
 
 RESEAM_CLI_URL = "https://cdn.reseam.app/engine/v{version}/reseam-linux-x64"
+# Pinned SHA-256 of reseam CLI 1.7.1 (verified 2026-12-29). Bump together
+# with cli_version in config/apps.json, never silently.
+RESEAM_CLI_SHA256 = {"1.7.1": "a90a326ffbda242ebe8dbb3be6262c113641a70bf14a64072158850bb61fe62c"}
+# Expected signing-cert fingerprints. A different keystore in secrets must
+# FAIL the build, never silently sign with a new key (breaks app updates).
+EXPECTED_CERT_SHA256 = {
+    "reseam": "5f1c1a986e4da9f307d71e0f948dfe8888e0c83c646aef86c7d33b516f6dae6c",
+    "morphe": "413fa11134e91d9d6ef0d8224b268a77c1a576ccd9eddb0d6a64bf504ac6ea5f",
+}
+
+
+def verify_keystore_fingerprint(path: Path, password_env: str, engine: str) -> None:
+    """Extract cert from PKCS#12 via openssl and compare fingerprint."""
+    env = dict(os.environ)
+    proc = subprocess.run(
+        ["openssl", "pkcs12", "-in", str(path), "-passin", f"env:{password_env}",
+         "-nokeys", "-clcerts"], capture_output=True, env=env)
+    if proc.returncode != 0:
+        # legacy algorithms fallback
+        proc = subprocess.run(
+            ["openssl", "pkcs12", "-legacy", "-in", str(path),
+             "-passin", f"env:{password_env}", "-nokeys", "-clcerts"],
+            capture_output=True, env=env)
+    if proc.returncode != 0:
+        raise RuntimeError(f"{engine} keystore unreadable (wrong password or "
+                           "corrupted secret); refusing to build")
+    cert = subprocess.run(["openssl", "x509", "-noout", "-fingerprint", "-sha256"],
+                          input=proc.stdout, capture_output=True)
+    got = cert.stdout.decode().strip().split("=")[-1].replace(":", "").lower()
+    want = EXPECTED_CERT_SHA256[engine]
+    if got != want:
+        raise RuntimeError(
+            f"{engine} signing cert fingerprint mismatch: got {got}, "
+            f"expected {want}. Refusing to sign with an unexpected key.")
+    print(f"{engine} signing cert fingerprint verified", flush=True)
 
 
 def download(url: str, dest: Path) -> Path:
@@ -66,7 +101,7 @@ def require_env(name: str) -> str:
     return val
 
 
-def run(cmd: list[str], env: dict | None = None) -> None:
+def run(cmd: list[str], env: dict | None = None) -> str:
     print("+", " ".join(cmd[:2]), "...")  # never echo full args (may hold paths/secrets)
     proc = subprocess.run(cmd, env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -75,6 +110,7 @@ def run(cmd: list[str], env: dict | None = None) -> None:
         print(tail)
     if proc.returncode != 0:
         raise RuntimeError(f"command failed ({proc.returncode}): {cmd[0]}")
+    return proc.stdout or ""
 
 
 def normalize_pkcs12(path: Path, password_env: str, strip_mac: bool = True) -> Path:
@@ -164,25 +200,48 @@ def normalize_pkcs12(path: Path, password_env: str, strip_mac: bool = True) -> P
         shred(pem)
 
 
+def _log_applied(entry: dict, log: str) -> None:
+    """Cross-check catalog patch list against engine output when names
+    appear there; warn loudly (never silently) when they do not."""
+    names = [p.get("name", "") for p in entry.get("applied_patches") or []]
+    if not names:
+        print("WARN: no applied-patch list from catalog", flush=True)
+        return
+    found = sum(1 for n in names if n and n.lower() in log.lower())
+    print(f"[patches] catalog default patches: {len(names)}; "
+          f"names seen in engine log: {found}", flush=True)
+    if found == 0:
+        print("WARN: engine log mentions none of the catalog patches; "
+              "applied list is catalog-derived, not engine-verified",
+              flush=True)
+
+
 def build_reseam(entry: dict, stock: Path, work: Path, secret_dir: Path) -> Path:
     bundle = download(entry["bundle_url"], work / "patches.reseam")
     cli_version = entry.get("cli_version") or "1.7.1"
     cli = download(RESEAM_CLI_URL.format(version=cli_version), work / "reseam")
     cli.chmod(0o755)
-    keystore = normalize_pkcs12(
-        decode_secret("RESEAM_KEYSTORE_BASE64", secret_dir / "reseam.p12"),
-        "RESEAM_KEYSTORE_PASSWORD")
+    want_sha = RESEAM_CLI_SHA256.get(cli_version)
+    if want_sha:
+        got_sha = hashlib.sha256(cli.read_bytes()).hexdigest()
+        if got_sha != want_sha:
+            raise RuntimeError(f"reseam CLI {cli_version} checksum mismatch: "
+                               f"{got_sha} != {want_sha}; refusing to run it")
+    raw_keystore = decode_secret("RESEAM_KEYSTORE_BASE64", secret_dir / "reseam.p12")
+    verify_keystore_fingerprint(raw_keystore, "RESEAM_KEYSTORE_PASSWORD", "reseam")
+    keystore = normalize_pkcs12(raw_keystore, "RESEAM_KEYSTORE_PASSWORD")
     out = work / asset_name(entry["app_id"], entry["channel"], entry["app_version"],
                             entry["patch_version"], ".apks")
     env = dict(os.environ)
     env["RESEAM_KEYSTORE_PASSWORD"] = require_env("RESEAM_KEYSTORE_PASSWORD")
-    run([str(cli), "patch", str(stock),
+    out_log = run([str(cli), "patch", str(stock),
          "--bundle", str(bundle),
          "--trust", entry["trust_key"],
          "--preset", "recommended",       # default patches only
          "--abi", "arm64-v8a",
          "--keystore", str(keystore),
          "--output", str(out)], env=env)
+    _log_applied(entry, out_log)
     return out
 
 
@@ -197,7 +256,15 @@ def resolve_morphe_desktop(channel: str, work: Path) -> Path:
         for asset in rel.get("assets") or []:
             if asset["name"].endswith("-all.jar"):
                 print(f"morphe-desktop {rel['tag_name']} ({channel})")
-                return download(asset["browser_download_url"], work / asset["name"])
+                jar = download(asset["browser_download_url"], work / asset["name"])
+                digest = asset.get("digest") or ""
+                if digest.startswith("sha256:"):
+                    got = hashlib.sha256(jar.read_bytes()).hexdigest()
+                    if got != digest[7:]:
+                        raise RuntimeError("morphe-desktop checksum mismatch "
+                                           "vs GitHub asset digest; refusing")
+                    print("morphe-desktop checksum verified vs GitHub digest")
+                return jar
     raise RuntimeError(f"no morphe-desktop {channel} release with -all.jar found")
 
 
@@ -205,11 +272,11 @@ def build_morphe(entry: dict, stock: Path, work: Path, secret_dir: Path) -> Path
     bundle = download(entry["bundle_url"], work / "patches.mpp")
     jar = resolve_morphe_desktop(entry["channel"], work)
     keystore = decode_secret("MORPHE_KEYSTORE_BASE64", secret_dir / "morphe.p12")
-    print(f"morphe keystore {keystore.stat().st_size} bytes", flush=True)
+    verify_keystore_fingerprint(keystore, "MORPHE_KEYSTORE_PASSWORD", "morphe")
     out = work / asset_name(entry["app_id"], entry["channel"], entry["app_version"],
                             entry["patch_version"], ".apk")
     # No patch-selection flags = bundle default patches only.
-    run(["java", "-jar", str(jar), "patch",
+    out_log = run(["java", "-jar", str(jar), "patch",
          "-p", str(bundle),
          "-o", str(out),
          "--striplibs", "arm64-v8a",
@@ -218,6 +285,7 @@ def build_morphe(entry: dict, stock: Path, work: Path, secret_dir: Path) -> Path
          "--keystore-entry-alias", require_env("MORPHE_KEY_ALIAS"),
          "--keystore-entry-password", require_env("MORPHE_KEYSTORE_PASSWORD"),
          str(stock)])
+    _log_applied(entry, out_log)
     return out
 
 
