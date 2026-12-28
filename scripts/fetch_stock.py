@@ -177,7 +177,8 @@ def fetch_apkeep(app: dict, version: str, work: Path) -> Path:
     spec = app["package"] if clean_app_version(version) == "latest" \
         else f"{app['package']}@{clean_app_version(version)}"
     proc = subprocess.run(
-        [str(apkeep), "-a", spec, "-d", "apk-pure", str(out)],
+        [str(apkeep), "-a", spec, "-d", "apk-pure", "-o",
+         "acknowledge_dangers=true,arch=arm64-v8a", str(out)],
         capture_output=True, text=True, timeout=600)
     files = [p for p in out.rglob("*") if p.is_file()]
     if proc.returncode != 0 or not files:
