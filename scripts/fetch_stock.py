@@ -22,6 +22,7 @@ import re
 import struct
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -234,24 +235,118 @@ def fetch_apkmirror(app: dict, version: str, work: Path) -> Path:
     return _download(url, work / "stock-apkmirror.apkm", ua=BROWSER_UA)
 
 
+UPTODOWN_API = "https://www.uptodown.app"
+UPTODOWN_UA = ("Dalvik/2.1.0 (Linux; U; Android 16; "
+               "Pixel 8 Pro Build/BP4A.260205.001)")
+# Anonymous client credentials shipped in the Uptodown Android app
+# (same flow Obtainium uses); overridable if Uptodown rotates them.
+UPTODOWN_HMAC_KEY = os.environ.get(
+    "UPTODOWN_API_HMAC_KEY", "MDGMXUMdvHJBG/vjdFgmqX6LUdy7ecfwvYNd0gyfOCs=")
+UPTODOWN_CLIENT_VERSION = os.environ.get("UPTODOWN_API_CLIENT_VERSION", "739")
+
+
+def _uptodown_token() -> str:
+    import hashlib
+    import hmac as hmac_mod
+    import secrets
+    import time
+    import urllib.parse
+    identifier = secrets.token_hex(8)
+    timestamp = str(int(time.time()))
+    signature = hmac_mod.new(UPTODOWN_HMAC_KEY.encode(), timestamp.encode(),
+                             hashlib.sha256).hexdigest()
+    form = urllib.parse.urlencode({
+        "identifier": identifier, "id_plataforma": "13", "lang": "en",
+        "unixtime": timestamp, "hmac": signature}).encode()
+    req = urllib.request.Request(
+        f"{UPTODOWN_API}/eapi/auth/token?identifier={identifier}", data=form,
+        headers={"User-Agent": UPTODOWN_UA, "Identificador": "Uptodown_Android",
+                 "Identificador-Version": UPTODOWN_CLIENT_VERSION,
+                 "Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        token = json.load(resp).get("token")
+    if not token:
+        raise FetchError("Uptodown API auth returned no token")
+    return token
+
+
+def _uptodown_download_url(app_code: str, file_id: str) -> str:
+    for attempt in range(2):
+        token = _uptodown_token()
+        req = urllib.request.Request(
+            f"{UPTODOWN_API}/eapi/apps/{app_code}/file/{file_id}/downloadUrl",
+            headers={"User-Agent": UPTODOWN_UA,
+                     "Identificador": "Uptodown_Android",
+                     "Identificador-Version": UPTODOWN_CLIENT_VERSION,
+                     "Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                body = json.load(resp)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401 and attempt == 0:
+                continue
+            raise FetchError(f"Uptodown API downloadUrl HTTP {exc.code}")
+        url = (body.get("data") or {}).get("downloadURL")
+        if body.get("success") == 1 and url:
+            return url
+        raise FetchError(f"Uptodown API downloadUrl failed: {str(body)[:200]}")
+    raise FetchError("Uptodown API downloadUrl unauthorized after retry")
+
+
 def fetch_uptodown(app: dict, version: str, work: Path) -> Path:
-    """Best-effort Uptodown scrape. UNVERIFIED; locale/IP blocks are common."""
+    """Uptodown catalog HTML for version/file-id discovery, then the mobile
+    API for the signed download URL (website download is Turnstile-gated)."""
     slug = app.get("uptodown_slug")
     if not slug:
         raise FetchError("no uptodown_slug configured")
     base = f"https://{slug}.en.uptodown.com/android"
-    _html, links = _scrape_links(f"{base}/download")
-    candidates = [l for l in links if "dw.uptodown.com" in l or "/download/" in l]
-    if not candidates:
-        raise FetchError(f"Uptodown: no download link at {base}/download")
-    url = candidates[0]
-    if url.startswith("/"):
-        url = f"https://{slug}.en.uptodown.com" + url
-    return _download(url, work / "stock-uptodown.apkm", ua=BROWSER_UA)
+    html, _links = _scrape_links(f"{base}/versions")
+    code_match = re.search(r'data-code="(\d+)"', html)
+    if not code_match:
+        raise FetchError(f"Uptodown: no app code at {base}/versions")
+    app_code = code_match.group(1)
+    entries = [{"file_id": m.group(1), "kind": m.group(2),
+                "version": m.group(3)}
+               for m in re.finditer(
+                   r'data-version-id="(\d+)"[^>]*>\s*'
+                   r'<span class="type (\w+)"[^>]*>[^<]*</span>\s*'
+                   r'<span class="version">([^<]+)</span>', html)]
+    want = clean_app_version(version)
+
+    def pick(pool):
+        matches = [e for e in pool
+                   if want == "latest" or e["version"] == want
+                   or e["version"].startswith(want + "-")
+                   or clean_app_version(e["version"]) == want]
+        # Prefer arm64 variant, then xapk bundle.
+        matches.sort(key=lambda e: (0 if "arm64" in e["version"] else 1,
+                                    0 if e["kind"] == "xapk" else 1))
+        return matches[0] if matches else None
+
+    chosen = pick(entries)
+    page = 2
+    while chosen is None and page <= 20:
+        req = urllib.request.Request(
+            f"{base}/apps/{app_code}/versions/{page}",
+            headers={"User-Agent": BROWSER_UA})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.load(resp).get("data") or []
+        if not data:
+            break
+        chosen = pick([{"file_id": str(d["fileID"]),
+                        "kind": d.get("kindFile", ""),
+                        "version": d.get("version", "")} for d in data])
+        page += 1
+    if chosen is None:
+        raise FetchError(f"Uptodown: version {want} not in catalog for {slug}")
+    print(f"[fetch] Uptodown {slug} {chosen['version']} "
+          f"({chosen['kind']}, file {chosen['file_id']})")
+    url = _uptodown_download_url(app_code, chosen["file_id"])
+    return _download(url, work / "stock-uptodown.apkm", ua=UPTODOWN_UA)
 
 
 FETCHERS = [("direct", fetch_direct), ("apkeep/APKPure", fetch_apkeep),
-            ("APKMirror", fetch_apkmirror), ("Uptodown", fetch_uptodown)]
+            ("Uptodown", fetch_uptodown), ("APKMirror", fetch_apkmirror)]
 
 
 def fetch_stock(app: dict, version: str, work: Path) -> tuple[Path, dict]:
