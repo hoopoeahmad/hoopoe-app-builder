@@ -84,7 +84,7 @@ def _axml_strings(data: bytes) -> list[str]:
     return strings
 
 
-def manifest_info(apk_bytes: bytes) -> tuple[str | None, str | None]:
+def manifest_info(apk_bytes: bytes, expected_package: str | None = None) -> tuple[str | None, str | None]:
     """(package, versionName) from an APK's binary manifest, best effort."""
     try:
         with zipfile.ZipFile(io.BytesIO(apk_bytes)) as zf:
@@ -92,8 +92,11 @@ def manifest_info(apk_bytes: bytes) -> tuple[str | None, str | None]:
     except Exception:  # noqa: BLE001
         return None, None
     strings = _axml_strings(manifest)
-    package = next((s for s in strings
-                    if re.fullmatch(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", s)), None)
+    if expected_package and expected_package in strings:
+        package = expected_package
+    else:
+        package = next((s for s in strings
+                        if re.fullmatch(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", s)), None)
     # versionName value sits in the pool near the 'versionName' attribute name;
     # fall back to any version-looking string. Exact match is enforced by the
     # caller only when we found a value via the attribute-adjacent heuristic.
@@ -149,7 +152,7 @@ def validate_stock(path: Path, package: str, app_version: str) -> dict:
     has_any_libs = any(n.startswith("lib/") for n in base_names)
     if has_any_libs and not (has_arm64_split or has_arm64_libs):
         raise FetchError(f"{path.name}: native libs present but no arm64-v8a")
-    found_package, found_version = manifest_info(base)
+    found_package, found_version = manifest_info(base, package)
     if found_package != package:
         raise FetchError(f"{path.name}: package {found_package!r} != {package}")
     want = clean_app_version(app_version)
