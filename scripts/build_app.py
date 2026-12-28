@@ -54,7 +54,21 @@ def decode_secret(env_name: str, dest: Path) -> Path:
         raise RuntimeError(
             f"missing secret {env_name}. Add it in GitHub repo "
             "Settings > Secrets and variables > Actions (see SETUP.md).")
-    dest.write_bytes(base64.b64decode(raw))
+    data = base64.b64decode(raw)
+    # Some Android keystore exports append trailing bytes after the PKCS#12
+    # DER SEQUENCE; strict parsers (reseam CLI) reject that. Truncate to the
+    # DER-declared length.
+    if len(data) > 4 and data[0] == 0x30:
+        lb = data[1]
+        if lb & 0x80:
+            n = lb & 0x7F
+            total = 2 + n + int.from_bytes(data[2:2 + n], "big")
+        else:
+            total = 2 + lb
+        if 0 < total < len(data):
+            print(f"note: trimmed {len(data) - total} trailing keystore bytes")
+            data = data[:total]
+    dest.write_bytes(data)
     dest.chmod(0o600)
     return dest
 
