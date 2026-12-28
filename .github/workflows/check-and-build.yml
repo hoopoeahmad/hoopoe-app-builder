@@ -1,0 +1,117 @@
+name: Check for updates and build
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "App to build"
+        type: choice
+        default: all
+        options:
+          - all
+          - gboard
+          - google-photos
+          - instagram
+          - pinterest
+          - protonvpn
+          - reddit
+          - twitter
+          - youtube
+          - youtube-music
+      channel:
+        description: "Patch channel"
+        type: choice
+        default: all
+        options: [all, stable, beta]
+      force:
+        description: "Rebuild even if already released"
+        type: boolean
+        default: false
+
+concurrency:
+  group: check-and-build
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check patch sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.check.outputs.matrix }}
+      count: ${{ steps.check.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/check_updates.py --pretty
+          python3 scripts/check_updates.py \
+            --app "${{ inputs.app || 'all' }}" \
+            --channel "${{ inputs.channel || 'all' }}" \
+            ${{ inputs.force && '--force' || '' }}
+
+  build:
+    name: "Build ${{ matrix.entry.app_name }} (${{ matrix.entry.channel }})"
+    needs: check
+    if: needs.check.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJson(needs.check.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build patched app
+        env:
+          ENTRY_JSON: ${{ toJson(matrix.entry) }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RESEAM_KEYSTORE_BASE64: ${{ secrets.RESEAM_KEYSTORE_BASE64 }}
+          RESEAM_KEYSTORE_PASSWORD: ${{ secrets.RESEAM_KEYSTORE_PASSWORD }}
+          MORPHE_KEYSTORE_BASE64: ${{ secrets.MORPHE_KEYSTORE_BASE64 }}
+          MORPHE_KEYSTORE_PASSWORD: ${{ secrets.MORPHE_KEYSTORE_PASSWORD }}
+          MORPHE_KEY_ALIAS: ${{ secrets.MORPHE_KEY_ALIAS }}
+        run: python3 scripts/build_app.py --work work
+      - name: Publish release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish_release.py --result work/build-result.json
+      - name: Notify Telegram
+        if: success()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 scripts/notify_telegram.py \
+            --result work/build-result.json \
+            --download-url "${{ steps.publish.outputs.download_url }}"
+      - name: Notify Telegram about failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/notify_telegram.py \
+            --failure-app "${{ matrix.entry.app_name }}" \
+            --failure-channel "${{ matrix.entry.channel }}"
