@@ -116,12 +116,25 @@ def validate_stock(path: Path, package: str, app_version: str) -> dict:
         inner_apks = [n for n in names if n.lower().endswith(".apk")]
         if inner_apks:
             # Split bundle (.apkm/.xapk/.apks), whatever the extension says.
-            base_name = next((n for n in inner_apks
-                              if Path(n).name in ("base.apk", "base-master.apk")), None)
-            if base_name is None:
-                # Largest inner APK is almost always the base.
-                base_name = max(inner_apks, key=lambda n: zf.getinfo(n).file_size)
-            base = zf.read(base_name)
+            # Base = inner APK containing classes*.dex (config splits don't).
+            # Prefer base.apk/base-master.apk, else largest dex-bearing APK.
+            ordered = sorted(inner_apks,
+                             key=lambda n: zf.getinfo(n).file_size, reverse=True)
+            ordered.sort(key=lambda n: Path(n).name not in
+                         ("base.apk", "base-master.apk"))
+            base = None
+            for cand in ordered:
+                data_c = zf.read(cand)
+                try:
+                    with zipfile.ZipFile(io.BytesIO(data_c)) as cz:
+                        if any(re.fullmatch(r"classes\d*\.dex", x)
+                               for x in cz.namelist()):
+                            base = data_c
+                            break
+                except Exception:
+                    continue
+            if base is None:
+                raise FetchError(f"{path.name}: no inner APK with classes*.dex")
             has_arm64_split = any("arm64" in n for n in inner_apks)
             kind = "bundle"
         else:

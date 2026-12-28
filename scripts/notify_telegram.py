@@ -11,6 +11,7 @@ import html
 import json
 import os
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -84,6 +85,11 @@ def send(text: str) -> bool:
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             ok = json.loads(resp.read().decode()).get("ok", False)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:300]
+        print(f"WARN: Telegram send failed: HTTP {exc.code}: {detail}",
+              file=sys.stderr)
+        return False
     except Exception as exc:  # noqa: BLE001 - notification must not fail build
         print(f"WARN: Telegram send failed: {exc}", file=sys.stderr)
         return False
