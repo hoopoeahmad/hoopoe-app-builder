@@ -62,6 +62,14 @@ def reseam_entries(source_id: str, source: dict, apps: list[dict]) -> list[dict]
                       file=sys.stderr)
                 continue
             app_version = supported_app_version(rel.get("patches") or [], app["package"])
+            applied = [
+                {"name": patch.get("name") or patch.get("id", ""),
+                 "description": patch.get("description") or ""}
+                for patch in rel.get("patches") or []
+                if patch.get("enabled_by_default") and not patch.get("hidden")
+                and any(pk.get("package") == app["package"]
+                        for pk in (patch.get("compatibility") or {}).get("packages") or [])
+            ]
             entries.append({
                 "app_id": app["id"], "app_name": app["name"],
                 "package": app["package"], "channel": channel,
@@ -71,7 +79,8 @@ def reseam_entries(source_id: str, source: dict, apps: list[dict]) -> list[dict]
                 "bundle_url": rel.get("download_url"),
                 "trust_key": expected_key,
                 "cli_version": source.get("cli_version"),
-                "changelog": (rel.get("description") or "")[:4000],
+                "changelog": (rel.get("description") or "")[:6000],
+                "applied_patches": applied,
                 "notes": app.get("notes", ""),
             })
     return entries
@@ -104,14 +113,19 @@ def gboard_entries(source_id: str, source: dict, apps: list[dict]) -> list[dict]
             # Supported stock version from patches-list.json at that tag
             # (verified for stable and dev tags).
             app_version = None
+            applied = []
             try:
                 plist = http_get_json(
                     f"https://raw.githubusercontent.com/{repo}/{tag}/patches-list.json")
                 versions = set()
                 for patch in plist.get("patches") or []:
                     if patch.get("use", True):
-                        versions.update(
-                            (patch.get("compatiblePackages") or {}).get(app["package"]) or [])
+                        pkgs = patch.get("compatiblePackages") or {}
+                        versions.update(pkgs.get(app["package"]) or [])
+                        if app["package"] in pkgs:
+                            applied.append({
+                                "name": patch.get("name") or "",
+                                "description": patch.get("description") or ""})
                 from common import newest_version
                 app_version = newest_version(versions)
             except Exception as exc:  # noqa: BLE001
@@ -124,7 +138,8 @@ def gboard_entries(source_id: str, source: dict, apps: list[dict]) -> list[dict]
                 "app_version": clean_app_version(app_version),
                 "bundle_url": bundle_url,
                 "trust_key": None, "cli_version": None,
-                "changelog": (chosen.get("body") or "")[:4000],
+                "changelog": (chosen.get("body") or "")[:6000],
+                "applied_patches": applied,
                 "notes": app.get("notes", ""),
             })
     return entries

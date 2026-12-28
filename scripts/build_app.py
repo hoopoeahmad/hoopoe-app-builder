@@ -257,7 +257,7 @@ def main() -> int:
     result = {
         **{k: entry[k] for k in ("app_id", "app_name", "package", "channel",
                                  "engine", "patch_version", "app_version",
-                                 "changelog", "notes")},
+                                 "changelog", "notes", "applied_patches")},
         "tag": release_tag(entry["app_id"], entry["channel"],
                            entry["app_version"], entry["patch_version"]),
         "asset_path": str(out), "asset_name": out.name,

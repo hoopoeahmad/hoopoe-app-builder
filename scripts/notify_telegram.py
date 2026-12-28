@@ -10,6 +10,7 @@ import argparse
 import html
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -23,47 +24,138 @@ def _esc(text) -> str:
     return html.escape(str(text or ""), quote=False)
 
 
+ALIASES = {
+    "twitter": ["x", "twitter"],
+    "youtube": ["youtube"],
+    "youtube-music": ["youtube music"],
+    "google-photos": ["google photos", "photos"],
+    "gboard": ["gboard", "g board"],
+    "protonvpn": ["protonvpn", "proton vpn"],
+    "instagram": ["instagram"],
+    "pinterest": ["pinterest"],
+    "reddit": ["reddit"],
+}
+
+
+def _clean_changelog(raw: str, app_id: str, app_name: str) -> str:
+    """Keep only changelog sections about this app (plus generic ones),
+    converted to clean Telegram HTML bullets."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    aliases = ALIASES.get(app_id, [app_name.lower()])
+    # Split into sections by **Heading** or ## Heading lines.
+    sections, current = [], [None, []]
+    for line in text.splitlines():
+        m = re.match(r"^\s*(?:\*\*(.+?)\*\*|#{1,4}\s+(.+))\s*$", line)
+        if m:
+            sections.append(current)
+            current = [(m.group(1) or m.group(2)).strip(), []]
+        else:
+            current[1].append(line)
+    sections.append(current)
+
+    def relevant(heading):
+        if heading is None:
+            return False
+        h = heading.lower()
+        if any(a == h or a in h.split() or f"in {a}" in h or h.endswith(a)
+               for a in aliases):
+            return True
+        # Generic sections that affect every app using that sign-in etc.
+        return "sign in with google" in h or "google sign-in" in h
+
+    chosen = [sec for sec in sections if relevant(sec[0])]
+    if not chosen:  # no app-specific section: show everything, cleaned
+        chosen = [sec for sec in sections if sec[0] or any(
+            ln.strip() for ln in sec[1])]
+    out = []
+    for heading, lines in chosen:
+        body = []
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            line = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)  # md links
+            line = line.replace("**", "").replace("`", "")
+            if line.startswith(("- ", "* ", "• ")):
+                body.append("• " + _esc(line[2:].strip()))
+            elif re.match(r"^(thanks|this is a pre-release)", line, re.I):
+                continue
+            else:
+                body.append(_esc(line))
+        if body:
+            if heading:
+                out.append(f"<b>{_esc(heading)}</b>")
+            out.extend(body)
+    return "\n".join(out)
+
+
+def _expandable(title: str, body: str) -> str:
+    return f"<b>{title}</b>\n<blockquote expandable>{body}</blockquote>"
+
+
 def format_message(result: dict, download_url: str) -> str:
-    """HTML parse_mode message, guaranteed <= 4096 chars."""
-    channel_label = "beta (developer patches)" if result["channel"] == "beta" else "stable"
+    """Clean, legible HTML message; patches + changelog in expandable
+    quotes (collapsed until tapped). Guaranteed <= 4096 chars."""
+    channel = "Beta patches" if result["channel"] == "beta" else "Stable"
+    engine = {"reseam": "Reseam", "morphe": "Morphe"}.get(
+        result.get("engine", ""), result.get("engine", ""))
     size_mb = result.get("size_bytes", 0) / (1024 * 1024)
     head = (
-        f"🆕 <b>{_esc(result['app_name'])}</b> — {_esc(channel_label)}\n"
-        f"App version: <b>{_esc(result['app_version'])}</b>\n"
-        f"Patches: <b>{_esc(result['patch_version'])}</b> "
-        f"({_esc(result.get('engine', ''))})\n"
-        f"Size: {size_mb:.1f} MB · arm64-v8a\n"
+        f"🪶 <b>{_esc(result['app_name'])}</b> · {channel}\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"📱 App version   <b>{_esc(result['app_version'])}</b>\n"
+        f"🧩 Patches        <b>{_esc(result['patch_version'])}</b>"
+        f" · {_esc(engine)}\n"
+        f"📦 Size              {size_mb:.1f} MB · arm64-v8a\n"
     )
+    if result.get("notes"):
+        head += f"\nℹ️ <i>{_esc(result['notes'])}</i>\n"
     tail = (
-        f"\nSHA-256: <code>{_esc(result.get('sha256', ''))}</code>\n"
-        f"⬇️ <a href=\"{html.escape(download_url, quote=True)}\">Download APK</a>"
+        f"\n🔐 SHA-256\n<code>{_esc(result.get('sha256', ''))}</code>\n\n"
+        f'⬇️ <b><a href="{html.escape(download_url, quote=True)}">'
+        "Download APK</a></b>"
     )
-    notes = result.get("notes") or ""
-    changes = (result.get("changelog") or "").strip()
-    # Strip markdown-ish noise from changelogs for a clean summary.
-    changes = "\n".join(
-        line.strip(" #-*") for line in changes.splitlines() if line.strip())
-    body = ""
-    if notes:
-        body += f"\nℹ️ {_esc(notes)}\n"
-    if changes:
-        body += f"\n<b>Changes:</b>\n{_esc(changes)}\n"
-    msg = head + body + tail
+    patches = result.get("applied_patches") or []
+    patch_lines = [f"• {_esc(p.get('name', ''))}" for p in patches
+                   if p.get("name")]
+    changes = _clean_changelog(result.get("changelog") or "",
+                               result.get("app_id", ""),
+                               result.get("app_name", ""))
+
+    def build(p_lines, change_text):
+        parts = [head]
+        if p_lines:
+            parts.append("\n" + _expandable(
+                f"🧩 Applied patches ({len(patches)})",
+                "\n".join(p_lines)) + "\n")
+        if change_text:
+            parts.append("\n" + _expandable("📝 What's new", change_text)
+                         + "\n")
+        parts.append(tail)
+        return "".join(parts)
+
+    msg = build(patch_lines, changes)
     if len(msg) <= MAX_LEN:
         return msg
-    # Truncate the changes section, keeping head, notes and the link intact.
-    room = MAX_LEN - len(head) - len(tail) - len(f"\nℹ️ {_esc(notes)}\n") - 40
-    if room < 0:
-        return (head + tail)[:MAX_LEN]
-    truncated = _esc(changes[:room].rsplit(" ", 1)[0]) + "…"
-    msg = head + (f"\nℹ️ {_esc(notes)}\n" if notes else "") \
-        + f"\n<b>Changes:</b>\n{truncated}\n" + tail
+    # Too long: trim changelog first, then patch list, keeping head+link.
+    for keep in (1200, 800, 400, 0):
+        trimmed = changes[:keep].rsplit("\n", 1)[0] + ("…" if keep else "")
+        msg = build(patch_lines, trimmed if keep else "")
+        if len(msg) <= MAX_LEN:
+            return msg
+    while patch_lines and len(msg) > MAX_LEN:
+        patch_lines = patch_lines[:max(0, len(patch_lines) - 10)]
+        shown = patch_lines + [f"• …and {len(patches) - len(patch_lines)} more"]
+        msg = build(shown, "")
     return msg[:MAX_LEN]
 
 
 def format_failure(app_name: str, channel: str, run_url: str = "") -> str:
-    msg = (f"⚠️ <b>{_esc(app_name)}</b> ({_esc(channel)}) build failed.\n"
-           "It will be retried at the next check.")
+    msg = (f"⚠️ <b>{_esc(app_name)}</b> · {_esc(channel)}\n"
+           "━━━━━━━━━━━━━━━\n"
+           "Build failed. It will be retried at the next check.")
     if run_url:
         msg += f"\n<a href=\"{html.escape(run_url, quote=True)}\">View build log</a>"
     return msg[:MAX_LEN]
