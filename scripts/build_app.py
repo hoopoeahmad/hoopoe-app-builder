@@ -204,9 +204,8 @@ def resolve_morphe_desktop(channel: str, work: Path) -> Path:
 def build_morphe(entry: dict, stock: Path, work: Path, secret_dir: Path) -> Path:
     bundle = download(entry["bundle_url"], work / "patches.mpp")
     jar = resolve_morphe_desktop(entry["channel"], work)
-    keystore = normalize_pkcs12(
-        decode_secret("MORPHE_KEYSTORE_BASE64", secret_dir / "morphe.p12"),
-        "MORPHE_KEYSTORE_PASSWORD", strip_mac=False)
+    keystore = decode_secret("MORPHE_KEYSTORE_BASE64", secret_dir / "morphe.p12")
+    print(f"morphe keystore {keystore.stat().st_size} bytes", flush=True)
     out = work / asset_name(entry["app_id"], entry["channel"], entry["app_version"],
                             entry["patch_version"], ".apk")
     # No patch-selection flags = bundle default patches only.
