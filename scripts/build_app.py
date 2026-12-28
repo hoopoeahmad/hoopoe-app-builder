@@ -84,6 +84,21 @@ def normalize_pkcs12(path: Path, password_env: str) -> Path:
     pem = path.with_suffix(".pem")
     out = path.with_name(path.stem + "-normalized.p12")
     env = dict(os.environ)
+    # Java's PKCS12 parser (Android/BouncyCastle exports) is more lenient
+    # than openssl/reseam; convert through keytool first when available.
+    try:
+        subprocess.run(
+            ["keytool", "-importkeystore",
+             "-srckeystore", str(path), "-srcstoretype", "PKCS12",
+             "-srcstorepass:env", password_env,
+             "-destkeystore", str(out), "-deststoretype", "PKCS12",
+             "-deststorepass:env", password_env, "-noprompt"],
+            check=True, capture_output=True, text=True, env=env)
+        print("keystore normalized via keytool re-export")
+        return out
+    except Exception as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        print(f"WARN: keytool normalize failed: {detail[-300:]}")
     try:
         try:
             subprocess.run(
