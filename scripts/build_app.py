@@ -77,7 +77,7 @@ def run(cmd: list[str], env: dict | None = None) -> None:
         raise RuntimeError(f"command failed ({proc.returncode}): {cmd[0]}")
 
 
-def normalize_pkcs12(path: Path, password_env: str) -> Path:
+def normalize_pkcs12(path: Path, password_env: str, strip_mac: bool = True) -> Path:
     """Re-export a PKCS#12 via openssl to drop nonstandard trailing data
     some Android keystore exports contain (strict parsers reject it).
     Same key/cert/password; only the container encoding is normalized."""
@@ -85,6 +85,8 @@ def normalize_pkcs12(path: Path, password_env: str) -> Path:
     # ("trailing data ... 65 bytes remaining"). Strip it: rebuild the outer
     # SEQUENCE with only version + authSafe.
     try:
+        if not strip_mac:
+            raise ValueError("mac strip skipped")
         data = path.read_bytes()
         def _len(d, i):
             lb = d[i]; i += 1
@@ -202,7 +204,9 @@ def resolve_morphe_desktop(channel: str, work: Path) -> Path:
 def build_morphe(entry: dict, stock: Path, work: Path, secret_dir: Path) -> Path:
     bundle = download(entry["bundle_url"], work / "patches.mpp")
     jar = resolve_morphe_desktop(entry["channel"], work)
-    keystore = decode_secret("MORPHE_KEYSTORE_BASE64", secret_dir / "morphe.p12")
+    keystore = normalize_pkcs12(
+        decode_secret("MORPHE_KEYSTORE_BASE64", secret_dir / "morphe.p12"),
+        "MORPHE_KEYSTORE_PASSWORD", strip_mac=False)
     out = work / asset_name(entry["app_id"], entry["channel"], entry["app_version"],
                             entry["patch_version"], ".apk")
     # No patch-selection flags = bundle default patches only.
