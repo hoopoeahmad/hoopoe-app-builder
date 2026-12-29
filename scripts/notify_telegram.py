@@ -207,6 +207,32 @@ def format_heartbeat() -> str:
     return "\n".join(lines)[:MAX_LEN]
 
 
+def format_check_report(count: int, matrix_json: str) -> str:
+    """Report after every scheduled 6-hourly check: did it run, and did it
+    find anything? Silence then means the checker itself is broken."""
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now = datetime.now(ist).strftime("%d %b %Y · %I:%M %p IST")
+    lines = ["🪶 <b>Hoopoe App Builder</b> · Update check",
+             "━━━━━━━━━━━━━━━",
+             f"🕐 Checked {now}"]
+    if count <= 0:
+        lines.append("✅ No new patches. Everything is up to date.")
+        lines.append("Next check in about 6 hours.")
+    else:
+        lines.append(f"🔄 Found {count} update(s) — building now:")
+        try:
+            entries = json.loads(matrix_json or "{}").get("include") or []
+        except Exception:  # noqa: BLE001
+            entries = []
+        for item in entries:
+            e = item.get("entry") or item
+            lines.append(f"• <b>{_esc(e.get('app_name'))}</b> · "
+                         f"{_esc(e.get('channel'))} · patches "
+                         f"{_esc(e.get('patch_version'))}")
+        lines.append("Download links will follow when builds finish.")
+    return "\n".join(lines)[:MAX_LEN]
+
+
 def send(text: str) -> bool:
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
@@ -244,8 +270,14 @@ def main() -> int:
     ap.add_argument("--run-url", default=os.environ.get("RUN_URL", ""))
     ap.add_argument("--heartbeat", action="store_true",
                     help="send the weekly still-alive message")
+    ap.add_argument("--check-report", action="store_true",
+                    help="report a scheduled update check (env: CHECK_COUNT, CHECK_MATRIX)")
     args = ap.parse_args()
-    if args.heartbeat:
+    if args.check_report:
+        ok = send(format_check_report(
+            int(os.environ.get("CHECK_COUNT") or 0),
+            os.environ.get("CHECK_MATRIX") or ""))
+    elif args.heartbeat:
         ok = send(format_heartbeat())
     elif args.failure_app:
         ok = send(format_failure(args.failure_app, args.failure_channel,
