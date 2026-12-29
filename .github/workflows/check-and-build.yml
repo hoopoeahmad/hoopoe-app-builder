@@ -80,6 +80,14 @@ jobs:
             --app "${{ inputs.app || 'all' }}" \
             --channel "${{ inputs.channel || 'all' }}" \
             ${{ inputs.force && '--force' || '' }}
+      - name: Report check on Telegram
+        if: github.event_name == 'schedule'
+        env:
+         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CHECK_COUNT: ${{ steps.check.outputs.count }}
+          CHECK_MATRIX: ${{ steps.check.outputs.matrix }}
+        run: python3 scripts/notify_telegram.py --check-report
 
   build:
     name: "Build ${{ matrix.entry.app_name }} (${{ matrix.entry.channel }})"
