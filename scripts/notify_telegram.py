@@ -183,6 +183,30 @@ def format_failure(app_name: str, channel: str, run_url: str = "") -> str:
     return msg[:MAX_LEN]
 
 
+def format_heartbeat() -> str:
+    """Weekly 'still alive' message: proves the schedule itself is running,
+    so silence becomes a signal. Stats are best-effort from the GitHub API."""
+    repo = os.environ.get("GITHUB_REPOSITORY", "hoopoeahmad/hoopoe-app-builder")
+    lines = ["🪶 <b>Hoopoe App Builder</b> · Weekly heartbeat",
+             "━━━━━━━━━━━━━━━",
+             "✅ Checker is alive and running every 6 hours."]
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/releases?per_page=100",
+            headers={"Accept": "application/vnd.github+json",
+                     "User-Agent": "hoopoe-app-builder"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            releases = json.loads(resp.read().decode())
+        if releases:
+            latest = max(r.get("published_at") or "" for r in releases)
+            lines.append(f"📦 {len(releases)} releases live · "
+                         f"last build {_fmt_date(latest)}")
+    except Exception as exc:  # noqa: BLE001 - stats are optional
+        print(f"WARN: heartbeat stats failed: {exc}", file=sys.stderr)
+    lines.append("No message for over a week = check the repo.")
+    return "\n".join(lines)[:MAX_LEN]
+
+
 def send(text: str) -> bool:
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
@@ -218,8 +242,12 @@ def main() -> int:
     ap.add_argument("--failure-app", default="")
     ap.add_argument("--failure-channel", default="")
     ap.add_argument("--run-url", default=os.environ.get("RUN_URL", ""))
+    ap.add_argument("--heartbeat", action="store_true",
+                    help="send the weekly still-alive message")
     args = ap.parse_args()
-    if args.failure_app:
+    if args.heartbeat:
+        ok = send(format_heartbeat())
+    elif args.failure_app:
         ok = send(format_failure(args.failure_app, args.failure_channel,
                                  args.run_url))
     else:
