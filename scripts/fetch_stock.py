@@ -261,31 +261,211 @@ def _scrape_links(url: str) -> tuple[str, list[str]]:
     return html, links
 
 
+# ------------------------------------------------- Cloudflare solver fetch
+# APKMirror/APKCube sit behind Cloudflare; plain requests 403 from runners.
+# Same formula as nullcpy/rvb: curl_cffi TLS impersonation first, then a
+# solver service (CF_SOLVER_URL, runs on the runner so its clearance cookie
+# matches the runner egress IP) for /cookies, then solver /html rendering.
+CF_SOLVER_URL = os.environ.get("CF_SOLVER_URL", "http://localhost:8000").rstrip("/")
+
+
+def _is_challenge(status: int, text: str, headers=None) -> bool:
+    if status in (403, 503):
+        return True
+    if headers and "cf-mitigated" in headers:
+        return True
+    lower = (text or "").lower()
+    return any(p in lower for p in (
+        "just a moment...", "attention required!", "verify you are human",
+        "challenges.cloudflare.com"))
+
+
+def _cf_session():
+    try:
+        from curl_cffi import requests as cf_requests
+    except ImportError:
+        return None
+    return cf_requests.Session(impersonate="chrome")
+
+
+def _cf_solve(url: str, session) -> bool:
+    """Ask the solver service for clearance cookies for url's host."""
+    import urllib.parse
+    try:
+        req = urllib.request.Request(
+            f"{CF_SOLVER_URL}/cookies?url={urllib.parse.quote(url, safe='')}")
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            data = json.load(resp)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[fetch] CF solver /cookies failed: {exc}", file=sys.stderr)
+        return False
+    cookies = data.get("cookies") or {}
+    host = urllib.parse.urlparse(url).hostname or ""
+    parts = host.split(".")
+    domain = f".{'.'.join(parts[-2:])}" if len(parts) >= 2 else host
+    if isinstance(cookies, dict):
+        for k, v in cookies.items():
+            session.cookies.set(k, v, domain=domain)
+    elif isinstance(cookies, list):
+        for c in cookies:
+            if isinstance(c, dict) and "name" in c and "value" in c:
+                session.cookies.set(c["name"], c["value"],
+                                    domain=c.get("domain") or domain,
+                                    path=c.get("path", "/"))
+    if data.get("user_agent"):
+        session.headers["User-Agent"] = data["user_agent"]
+    return bool(cookies)
+
+
+def cf_get_html(url: str) -> str:
+    session = _cf_session()
+    if session is not None:
+        for attempt in range(2):
+            resp = session.get(url, timeout=60)
+            if not _is_challenge(resp.status_code, resp.text, resp.headers):
+                if resp.status_code == 200:
+                    return resp.text
+                raise FetchError(f"{url}: HTTP {resp.status_code}")
+            if attempt == 0 and _cf_solve(str(resp.url or url), session):
+                continue
+            break
+    # Solver-rendered DOM fallback (also the only path without curl_cffi).
+    import urllib.parse
+    req = urllib.request.Request(
+        f"{CF_SOLVER_URL}/html?url={urllib.parse.quote(url, safe='')}")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            text = resp.read().decode("utf-8", "replace")
+    except Exception as exc:  # noqa: BLE001
+        raise FetchError(f"CF solver unreachable for {url}: {exc}")
+    if _is_challenge(200, text):
+        raise FetchError(f"{url}: still Cloudflare-challenged after solver")
+    return text
+
+
+def cf_download(url: str, dest: Path, referer: str = "") -> Path:
+    session = _cf_session()
+    if session is None:
+        raise FetchError("curl_cffi not installed; cannot CF-download")
+    headers = {"Referer": referer} if referer else {}
+    for attempt in range(2):
+        resp = session.get(url, headers=headers, timeout=300, stream=True)
+        head = next(resp.iter_content(65536), b"") if resp.status_code == 200 else b""
+        is_html = head.lstrip()[:1] == b"<"
+        if resp.status_code == 200 and not is_html:
+            with open(dest, "wb") as fh:
+                fh.write(head)
+                for chunk in resp.iter_content(1024 * 256):
+                    fh.write(chunk)
+            if dest.stat().st_size < 100_000:
+                raise FetchError(f"{url}: suspiciously small download")
+            return dest
+        if attempt == 0 and _cf_solve(str(resp.url or url), session):
+            continue
+        raise FetchError(f"{url}: HTTP {resp.status_code} "
+                         f"({'HTML interstitial' if is_html else 'blocked'})")
+    raise FetchError(f"{url}: download failed after solver retry")
+
+
+def _anchors(html: str) -> list[tuple[str, str]]:
+    """(href, visible text) pairs."""
+    out = []
+    for m in re.finditer(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', html,
+                         re.S | re.I):
+        text = re.sub(r"<[^>]+>", " ", m.group(2))
+        out.append((m.group(1).replace("&amp;", "&"),
+                    re.sub(r"\s+", " ", text).strip()))
+    return out
+
+
+def _abs(url: str, base: str) -> str:
+    return url if url.startswith("http") else base.rstrip("/") + "/" + url.lstrip("/")
+
+
 def fetch_apkmirror(app: dict, version: str, work: Path) -> Path:
-    """Best-effort APKMirror scrape. UNVERIFIED against live Cloudflare."""
+    """APKMirror via CF solver: release page -> variant -> download.php."""
     slug = app.get("apkmirror_slug")
     if not slug:
         raise FetchError("no apkmirror_slug configured")
     ver = clean_app_version(version)
+    if ver == "latest":
+        raise FetchError("APKMirror needs an exact version")
     app_slug = slug.split("/")[-1]
     release = (f"https://www.apkmirror.com/apk/{slug}/"
                f"{app_slug}-{ver.replace('.', '-')}-release/")
-    _html, links = _scrape_links(release)
-    variant_links = [l for l in links if "download" in l and "key=" in l]
-    # Prefer arm64 bundle variants when the href advertises them.
-    variant_links.sort(key=lambda l: (0 if "arm64" in l else 1,
-                                      0 if "bundle" in l else 1))
-    if not variant_links:
-        raise FetchError(f"APKMirror: no variant download links at {release}")
-    page = variant_links[0]
-    if page.startswith("/"):
-        page = "https://www.apkmirror.com" + page
-    _html, links = _scrape_links(page)
-    direct = [l for l in links if "/wp-content/themes/APKMirror/download.php" in l]
-    if not direct:
-        raise FetchError("APKMirror: no final download.php link (blocked?)")
-    url = direct[0] if direct[0].startswith("http") else "https://www.apkmirror.com" + direct[0]
-    return _download(url, work / "stock-apkmirror.apkm", ua=BROWSER_UA)
+    html = cf_get_html(release)
+    dashed = ver.replace(".", "-")
+    variants = [(href, text) for href, text in _anchors(html)
+                if dashed in href and "download" in href]
+    if not variants:
+        raise FetchError(f"APKMirror: no variant links at {release}")
+
+    def rank(item):
+        href, text = item
+        blob = (href + " " + text).lower()
+        return (0 if "arm64-v8a" in blob else 1 if "universal" in blob else 2,
+                0 if ("bundle" in blob or "apkm" in blob) else 1,
+                0 if "nodpi" in blob else 1)
+    variants.sort(key=rank)
+    last_error = None
+    for href, _text in variants[:4]:
+        page = _abs(href, "https://www.apkmirror.com")
+        try:
+            page_html = cf_get_html(page)
+            direct = [h for h, _t in _anchors(page_html)
+                      if "download.php" in h and "key=" in h]
+            if not direct:
+                raise FetchError(f"no download.php link on {page}")
+            url = _abs(direct[0], "https://www.apkmirror.com")
+            print(f"[fetch] APKMirror variant {page}")
+            return cf_download(url, work / "stock-apkmirror.apkm",
+                               referer=page)
+        except Exception as exc:  # noqa: BLE001 - try next variant
+            last_error = exc
+            print(f"[fetch] APKMirror variant failed: {exc}", file=sys.stderr)
+    raise FetchError(f"APKMirror: all variants failed ({last_error})")
+
+
+def fetch_apkcube(app: dict, version: str, work: Path) -> Path:
+    """APKCube last-resort fallback via CF solver. Archive is shallow and
+    gappy, so exact-version misses are expected; strict validation in
+    fetch_stock rejects stubs/wrong versions."""
+    slug = app.get("apkcube_slug") or app["id"]
+    ver = clean_app_version(version)
+    base = f"https://apkcube.com/{slug}/{app['package']}"
+    pages = [f"{base}/old-versions", base] if ver != "latest" else [base]
+    last_error = None
+    for page in pages:
+        try:
+            html = cf_get_html(page)
+            cands = [(h, t) for h, t in _anchors(html)
+                     if "download" in h.lower()
+                     and (ver == "latest" or ver in h or ver in t)]
+            if not cands:
+                raise FetchError(f"version {ver} not listed at {page}")
+            for href, _t in cands[:4]:
+                dl_page = _abs(href, "https://apkcube.com")
+                try:
+                    if re.search(r"\.(apks|xapk|apkm|apk)(\?|$)", dl_page):
+                        return cf_download(dl_page, work / "stock-apkcube.apkm",
+                                           referer=page)
+                    dl_html = cf_get_html(dl_page)
+                    files = [h for h, _t2 in _anchors(dl_html)
+                             if re.search(r"\.(apks|xapk|apkm|apk)(\?|$)", h)
+                             or "download" in h.lower()]
+                    for f in files[:4]:
+                        try:
+                            return cf_download(
+                                _abs(f, "https://apkcube.com"),
+                                work / "stock-apkcube.apkm", referer=dl_page)
+                        except Exception as exc:  # noqa: BLE001
+                            last_error = exc
+                except Exception as exc:  # noqa: BLE001
+                    last_error = exc
+            raise FetchError(f"no downloadable file for {ver} via {page}")
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+    raise FetchError(f"APKCube: {last_error}")
 
 
 UPTODOWN_API = "https://www.uptodown.app"
@@ -399,7 +579,8 @@ def fetch_uptodown(app: dict, version: str, work: Path) -> Path:
 
 
 FETCHERS = [("direct", fetch_direct), ("apkeep/APKPure", fetch_apkeep),
-            ("Uptodown", fetch_uptodown), ("APKMirror", fetch_apkmirror)]
+            ("Uptodown", fetch_uptodown), ("APKMirror", fetch_apkmirror),
+            ("APKCube", fetch_apkcube)]
 
 
 def fetch_stock(app: dict, version: str, work: Path) -> tuple[Path, dict]:

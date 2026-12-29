@@ -28,8 +28,11 @@ from common import (  # noqa: E402
 from fetch_stock import fetch_stock  # noqa: E402
 
 RESEAM_CLI_URL = "https://cdn.reseam.app/engine/v{version}/reseam-linux-x64"
-# Pinned SHA-256 of reseam CLI 1.7.1 (verified 2026-12-29). Bump together
-# with cli_version in config/apps.json, never silently.
+# "Recommended" CLI = latest stable Reseam/reseam release (the formula
+# FiorenMas and nullcpy use; Reseam publishes no recommended-version field).
+# A new CLI must pass a smoke test against the actual bundle before use;
+# on any failure we fall back to this last known-good pinned version.
+RESEAM_CLI_FALLBACK_VERSION = "1.7.1"
 RESEAM_CLI_SHA256 = {"1.7.1": "a90a326ffbda242ebe8dbb3be6262c113641a70bf14a64072158850bb61fe62c"}
 # Expected signing-cert fingerprints. A different keystore in secrets must
 # FAIL the build, never silently sign with a new key (breaks app updates).
@@ -216,17 +219,61 @@ def _log_applied(entry: dict, log: str) -> None:
               flush=True)
 
 
+def _cli_smoke_test(cli: Path, bundle: Path, trust_key: str) -> bool:
+    """The exact failure CLI 1.8.0 hit: loading the bundle. A CLI that
+    cannot list this bundle must never be used to patch with it."""
+    proc = subprocess.run(
+        [str(cli), "bundle", "list", str(bundle), "--trust", trust_key,
+         "--json"], capture_output=True, text=True, timeout=300)
+    if proc.returncode != 0:
+        print(f"WARN: reseam CLI smoke test failed: "
+              f"{(proc.stderr or proc.stdout)[-300:]}", flush=True)
+    return proc.returncode == 0
+
+
+def resolve_reseam_cli(bundle: Path, trust_key: str, work: Path) -> Path:
+    """Latest stable Reseam CLI (digest-verified, smoke-tested against the
+    bundle), falling back to the pinned known-good version."""
+    try:
+        rel = http_get_json(
+            "https://api.github.com/repos/Reseam/reseam/releases/latest",
+            token=github_token())
+        version = rel["tag_name"].lstrip("v")
+        asset = next(a for a in rel["assets"]
+                     if a["name"] == "reseam-linux-x64")
+        cli = download(asset["browser_download_url"], work / "reseam")
+        cli.chmod(0o755)
+        digest = asset.get("digest") or ""
+        if digest.startswith("sha256:"):
+            got = hashlib.sha256(cli.read_bytes()).hexdigest()
+            if got != digest[7:]:
+                raise RuntimeError("reseam CLI checksum mismatch vs "
+                                   "GitHub asset digest; refusing")
+        if not _cli_smoke_test(cli, bundle, trust_key):
+            raise RuntimeError(f"reseam CLI {version} cannot load this bundle")
+        print(f"reseam CLI {version} (latest stable, smoke test passed)")
+        return cli
+    except Exception as exc:  # noqa: BLE001 - fall back, never break builds
+        print(f"WARN: latest reseam CLI unusable ({exc}); falling back to "
+              f"pinned {RESEAM_CLI_FALLBACK_VERSION}", flush=True)
+    cli = download(RESEAM_CLI_URL.format(
+        version=RESEAM_CLI_FALLBACK_VERSION), work / "reseam-fallback")
+    cli.chmod(0o755)
+    want_sha = RESEAM_CLI_SHA256[RESEAM_CLI_FALLBACK_VERSION]
+    got_sha = hashlib.sha256(cli.read_bytes()).hexdigest()
+    if got_sha != want_sha:
+        raise RuntimeError(f"reseam CLI {RESEAM_CLI_FALLBACK_VERSION} "
+                           f"checksum mismatch: {got_sha} != {want_sha}; "
+                           "refusing to run it")
+    if not _cli_smoke_test(cli, bundle, trust_key):
+        raise RuntimeError("pinned reseam CLI also cannot load this bundle")
+    print(f"reseam CLI {RESEAM_CLI_FALLBACK_VERSION} (pinned fallback)")
+    return cli
+
+
 def build_reseam(entry: dict, stock: Path, work: Path, secret_dir: Path) -> Path:
     bundle = download(entry["bundle_url"], work / "patches.reseam")
-    cli_version = entry.get("cli_version") or "1.7.1"
-    cli = download(RESEAM_CLI_URL.format(version=cli_version), work / "reseam")
-    cli.chmod(0o755)
-    want_sha = RESEAM_CLI_SHA256.get(cli_version)
-    if want_sha:
-        got_sha = hashlib.sha256(cli.read_bytes()).hexdigest()
-        if got_sha != want_sha:
-            raise RuntimeError(f"reseam CLI {cli_version} checksum mismatch: "
-                               f"{got_sha} != {want_sha}; refusing to run it")
+    cli = resolve_reseam_cli(bundle, entry["trust_key"], work)
     raw_keystore = decode_secret("RESEAM_KEYSTORE_BASE64", secret_dir / "reseam.p12")
     verify_keystore_fingerprint(raw_keystore, "RESEAM_KEYSTORE_PASSWORD", "reseam")
     keystore = normalize_pkcs12(raw_keystore, "RESEAM_KEYSTORE_PASSWORD")
