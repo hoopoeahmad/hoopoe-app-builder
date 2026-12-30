@@ -67,9 +67,12 @@ def _clean_changelog(raw: str, app_id: str, app_name: str) -> str:
         return "sign in with google" in h or "google sign-in" in h
 
     chosen = [sec for sec in sections if relevant(sec[0])]
-    if not chosen:  # no app-specific section: show everything, cleaned
-        chosen = [sec for sec in sections if sec[0] or any(
-            ln.strip() for ln in sec[1])]
+    if not chosen:
+        # This patch release changed other apps only. Say so plainly
+        # instead of dumping their changelog into this app's message.
+        return (f"No {app_name}-specific changes in this patch release; "
+                "it updates other apps in the bundle. The patches above "
+                "were re-applied with the new bundle.")
     out = []
     for heading, lines in chosen:
         body = []
