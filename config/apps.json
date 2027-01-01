@@ -7,9 +7,15 @@
         "stable",
         "beta"
       ],
+      "extra_bundles": [
+        {
+          "name": "Rambler Enhancements",
+          "repo": "abotmaker/gboard-rambler-enhancements"
+        }
+      ],
       "id": "gboard",
       "name": "GBoard",
-      "notes": "Installs alongside stock GBoard as GboardWu. Re-select it as your keyboard and set it up again.",
+      "notes": "Installs alongside stock GBoard as GboardWu, with Rambler Enhancements (offline dictation: Gboard Settings > Rambler Enhancements). Re-select it as your keyboard and set it up again.",
       "package": "com.google.android.inputmethod.latin",
       "source": "morphe-jasonwu",
       "uptodown_slug": "gboard-go"

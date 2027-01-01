@@ -131,6 +131,35 @@ def gboard_entries(source_id: str, source: dict, apps: list[dict]) -> list[dict]
                 app_version = newest_version(versions)
             except Exception as exc:  # noqa: BLE001
                 print(f"WARN patches-list.json for {tag}: {exc}", file=sys.stderr)
+            # Extra Morphe bundles applied together (e.g. Rambler
+            # Enhancements on GBoard). Their version joins patch_version
+            # so a release of either bundle triggers a rebuild.
+            extra_bundles, changelog = [], (chosen.get("body") or "")
+            for extra in app.get("extra_bundles") or []:
+                try:
+                    meta = http_get_json(
+                        f"https://raw.githubusercontent.com/{extra['repo']}"
+                        "/main/patches-bundle.json")
+                    plist = http_get_json(
+                        f"https://raw.githubusercontent.com/{extra['repo']}"
+                        "/main/patches-list.json")
+                    extra_applied = [{
+                        "name": f"{extra['name']}: {p.get('name') or ''}",
+                        "description": p.get("description") or ""}
+                        for p in plist.get("patches") or []
+                        if p.get("use", True)
+                        and app["package"] in (p.get("compatiblePackages") or {})]
+                    extra_bundles.append({
+                        "name": extra["name"], "version": meta["version"],
+                        "bundle_url": meta["download_url"]})
+                    applied.extend(extra_applied)
+                    patch_version = f"{patch_version}+rambler{meta['version']}"
+                    changelog += (f"\n\n**{extra['name']} {meta['version']}**\n"
+                                  f"{meta.get('description') or ''}")
+                except Exception as exc:  # noqa: BLE001
+                    print(f"WARN extra bundle {extra['repo']}: {exc}",
+                          file=sys.stderr)
+                    raise
             entries.append({
                 "app_id": app["id"], "app_name": app["name"],
                 "package": app["package"], "channel": channel,
@@ -138,8 +167,9 @@ def gboard_entries(source_id: str, source: dict, apps: list[dict]) -> list[dict]
                 "patch_version": patch_version,
                 "app_version": clean_app_version(app_version),
                 "bundle_url": bundle_url,
+                "extra_bundles": extra_bundles,
                 "trust_key": None, "cli_version": None,
-                "changelog": (chosen.get("body") or "")[:6000],
+                "changelog": changelog[:6000],
                 "applied_patches": applied,
                 "patch_date": chosen.get("published_at") or "",
                 "notes": app.get("notes", ""),

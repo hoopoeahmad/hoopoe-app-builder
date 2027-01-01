@@ -317,14 +317,22 @@ def resolve_morphe_desktop(channel: str, work: Path) -> Path:
 
 def build_morphe(entry: dict, stock: Path, work: Path, secret_dir: Path) -> Path:
     bundle = download(entry["bundle_url"], work / "patches.mpp")
+    extra_bundles = []
+    for i, extra in enumerate(entry.get("extra_bundles") or []):
+        path = download(extra["bundle_url"], work / f"patches-extra-{i}.mpp")
+        print(f"extra bundle: {extra['name']} {extra['version']}")
+        extra_bundles.append(path)
     jar = resolve_morphe_desktop(entry["channel"], work)
     keystore = decode_secret("MORPHE_KEYSTORE_BASE64", secret_dir / "morphe.p12")
     verify_keystore_fingerprint(keystore, "MORPHE_KEYSTORE_PASSWORD", "morphe")
     out = work / asset_name(entry["app_id"], entry["channel"], entry["app_version"],
                             entry["patch_version"], ".apk")
     # No patch-selection flags = bundle default patches only.
+    patch_args = ["-p", str(bundle)]
+    for path in extra_bundles:
+        patch_args += ["-p", str(path)]
     out_log = run(["java", "-jar", str(jar), "patch",
-         "-p", str(bundle),
+         *patch_args,
          "-o", str(out),
          "--striplibs", "arm64-v8a",
          "--keystore", str(keystore),
